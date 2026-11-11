@@ -68,7 +68,7 @@ func (statGrpc *statGrpc) newStatStream() *statStream {
 	stream, err := statGrpc.statClient.SendAgentStat(ctx, opts...)
 	if err != nil {
 		cancel()
-		statStreamOpenLog.errorf("make stat stream - %v", err)
+		logStreamOpenFailure(statGrpc.agent, &statStreamOpenLog, "stat", err)
 		return nil
 	}
 	return &statStream{newStreamHandle(stream, cancel, newStreamAge(statGrpc.agent)), &statGrpc.compress}

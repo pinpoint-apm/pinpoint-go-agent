@@ -73,7 +73,7 @@ func (cmdGrpc *cmdGrpc) newHandleCommandStream() *cmdStream {
 	stream, err := cmdGrpc.cmdClient.HandleCommandV2(ctx)
 	if err != nil {
 		cancel()
-		cmdStreamOpenLog.errorf("make command stream - %v", err)
+		logStreamOpenFailure(cmdGrpc.agent, &cmdStreamOpenLog, "command", err)
 		return nil
 	}
 	return &cmdStream{newStreamHandle(stream, cancel, age)}

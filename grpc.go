@@ -804,6 +804,22 @@ var (
 	cmdStreamOpenLog  = logThrottle{src: "grpc"}
 )
 
+// logStreamOpenFailure reports a stream that did not open, at site. A stream
+// that shutdown itself refused - the worker was (re)opening it when Shutdown
+// closed the connection under it, "grpc: the client connection is closing" -
+// is the shutdown working, not a fault: an agent stopped within milliseconds
+// of registering logged an ERROR for it. That one is an INFO line, and is not
+// throttled: the retries end with shutdown, and the line must not use up the
+// interval of a successor agent's real failure. Any other failure while
+// stopping (a collector that is down) stays the ERROR it is.
+func logStreamOpenFailure(agent *agent, site *logThrottle, which string, err error) {
+	if agent.stopping() && status.Code(err) == codes.Canceled {
+		Log("grpc").Infof("make %s stream - agent is shutting down: %v", which, err)
+		return
+	}
+	site.errorf("make %s stream - %v", which, err)
+}
+
 // metaVerdict is what becomes of a metadata item after one send attempt.
 type metaVerdict int
 
@@ -1336,7 +1352,7 @@ func (agentGrpc *agentGrpc) newPingStream() *pingStream {
 	stream, err := agentGrpc.agentClient.PingSession(ctx)
 	if err != nil {
 		cancel()
-		pingStreamOpenLog.errorf("make ping stream - %v", err)
+		logStreamOpenFailure(agentGrpc.agent, &pingStreamOpenLog, "ping", err)
 		return nil
 	}
 	return &pingStream{newStreamHandle(stream, cancel, newStreamAge(agentGrpc.agent))}

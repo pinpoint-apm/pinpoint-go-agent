@@ -2423,6 +2423,86 @@ func Test_cmdGrpc_newHandleCommandStream_usesV2WithHeader(t *testing.T) {
 	assert.Equal(t, []string{"710;730;740;750"}, got.Get(headerSupportCommandCode))
 }
 
+// A stream refused because Shutdown closed the connection under the worker
+// opening it is the shutdown working. The live suite caught it as an ERROR on
+// an agent stopped 16 ms after it registered:
+// "make command stream - rpc error: code = Canceled desc = grpc: the client
+// connection is closing".
+func Test_cmdGrpc_newHandleCommandStream_closedByShutdownIsNotAnError(t *testing.T) {
+	open := func(t *testing.T, stop bool) string {
+		agent := newTestAgent(defaultConfig())
+		conn, err := grpc.NewClient("127.0.0.1:1", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		agent.cmdGrpc = &cmdGrpc{cmdConn: conn, cmdClient: pb.NewProfilerCommandServiceClient(conn), agent: agent, atcStreams: atcStreams{agent: agent}}
+		if stop {
+			agent.signalShutdown()
+		}
+		require.NoError(t, conn.Close())
+
+		cmdStreamOpenLog = logThrottle{src: "grpc"}
+		var buf bytes.Buffer
+		defer captureLogAt(&buf, logrus.InfoLevel)()
+		assert.Nil(t, agent.cmdGrpc.newHandleCommandStream(), "a closed connection opens no stream")
+		return buf.String()
+	}
+
+	t.Run("while stopping", func(t *testing.T) {
+		out := open(t, true)
+		assert.NotContains(t, out, "level=error")
+		assert.Contains(t, out, "level=info")
+		assert.Contains(t, out, "make command stream - agent is shutting down")
+		assert.Contains(t, out, "the client connection is closing", "the cause is still in the line")
+	})
+	// The same refusal on an agent that is not shutting down is a fault.
+	t.Run("while running", func(t *testing.T) {
+		out := open(t, false)
+		assert.Contains(t, out, "level=error")
+		assert.Contains(t, out, "make command stream - ")
+	})
+}
+
+// Only the shutdown's own refusal is demoted: a collector that is down while
+// the agent stops still fails the stat worker's last send, and says so.
+func Test_logStreamOpenFailure_levels(t *testing.T) {
+	closing := status.Error(codes.Canceled, "grpc: the client connection is closing")
+	down := status.Error(codes.Unavailable, "connection refused")
+	for _, tt := range []struct {
+		name  string
+		stop  bool
+		err   error
+		level string
+	}{
+		{"running, connection closing", false, closing, "level=error"},
+		{"running, collector down", false, down, "level=error"},
+		{"stopping, connection closing", true, closing, "level=info"},
+		{"stopping, collector down", true, down, "level=error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := newTestAgent(defaultConfig())
+			if tt.stop {
+				agent.signalShutdown()
+			}
+			site := logThrottle{src: "grpc"}
+			var buf bytes.Buffer
+			defer captureLogAt(&buf, logrus.InfoLevel)()
+
+			logStreamOpenFailure(agent, &site, "stat", tt.err)
+			logStreamOpenFailure(agent, &site, "stat", tt.err)
+
+			out := buf.String()
+			assert.Contains(t, out, tt.level)
+			assert.Contains(t, out, "make stat stream - ")
+			if tt.level == "level=info" {
+				assert.NotContains(t, out, "level=error")
+				assert.Equal(t, 2, strings.Count(out, "make stat stream"), "the shutdown line is not throttled")
+				assert.Zero(t, site.suppressed.Load(), "and leaves the site's interval to a real failure")
+			} else {
+				assert.Equal(t, 1, strings.Count(out, "make stat stream"), "an error is throttled as before")
+			}
+		})
+	}
+}
+
 func Test_cmdGrpc_sendEcho(t *testing.T) {
 	agent := newTestAgent(defaultConfig())
 	_, client := newMockCmdGrpc(agent)
