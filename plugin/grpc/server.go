@@ -103,9 +103,29 @@ func startSpan(ctx context.Context, rpcName string) pinpoint.Tracer {
 	// remoteAddr formats the peer address; an unsampled span would discard it.
 	if tracer.IsSampled() {
 		tracer.Span().SetRemoteAddress(remoteAddr(ctx))
+		if ep := authorityEndPoint(ctx); ep != "" {
+			tracer.Span().SetEndPoint(ep)
+		}
 	}
 
 	return tracer
+}
+
+// authorityEndPoint returns the call's :authority - the address the client
+// dialed - when the call carries no Pinpoint-Host, and "" when it does. The
+// span takes its endpoint from that header, which only a traced client sends,
+// so a call from an untraced one (a health-check stream, a background poll)
+// recorded none; the HTTP server records the request's Host the same way.
+// grpc-go's server transport fills :authority from a Host header and rejects a
+// call with neither.
+func authorityEndPoint(ctx context.Context) string {
+	if host := metadata.ValueFromIncomingContext(ctx, loweredKey(pinpoint.HeaderHost)); len(host) > 0 && host[0] != "" {
+		return ""
+	}
+	if authority := metadata.ValueFromIncomingContext(ctx, ":authority"); len(authority) > 0 {
+		return authority[0]
+	}
+	return ""
 }
 
 func remoteAddr(ctx context.Context) (addr string) {
