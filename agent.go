@@ -908,6 +908,10 @@ func (agent *agent) Config() *Config {
 	return agent.config
 }
 
+// pingCheckInterval is how often the wait between two pings checks whether the
+// session has broken.
+const pingCheckInterval = 5 * time.Second
+
 func (agent *agent) sendPingWorker() {
 	Log("agent").Infof("start ping goroutine")
 
@@ -923,30 +927,59 @@ func (agent *agent) sendPingWorker() {
 
 	for agent.workerContinues() {
 		stream = renewIfExpired(stream, agent.agentGrpc.newPingStreamWithRetry, "ping")
+		answered := false
 		// An empty stream is what newPingStreamWithRetry hands back once
 		// shutdown began during its wait: nothing to send on, and nothing to
 		// report - the select below ends the worker.
 		if stream.open() {
-			if err := stream.sendPing(); err != nil {
-				if !errors.Is(err, io.EOF) {
-					Log("agent").Errorf("send ping - %v", err)
-				}
-
+			answered = pingAnswered(stream)
+			if !answered {
 				stream.close()
 				stream = agent.agentGrpc.newPingStreamWithRetry()
+				// Ping the new session now: the collector reports the agent as
+				// connected only from a session's first ping. Only once: if this
+				// one fails too, the next tick reopens, so a collector that fails
+				// or ignores every ping still sees one session per tick. A
+				// shutdown that began meanwhile does not wait for the answer.
+				if !agent.stopping() {
+					answered = pingAnswered(stream)
+				}
 			}
 		}
 
-		select {
-		case <-stop:
-			Log("agent").Infof("end ping goroutine")
-			return
-		case t := <-ticker.C:
-			if isDebugLogLevelEnabled() {
-				Log("agent").Debugf("ping at %v", t)
+		// Wait for the next tick, checking on the way whether the session broke:
+		// replaced only at the tick, it would show the agent as shut down until
+		// then. One whose last ping was not answered does wait for the tick, as
+		// above. Each check follows a wait, which paces a collector that answers
+		// and then closes.
+	wait:
+		for {
+			select {
+			case <-stop:
+				Log("agent").Infof("end ping goroutine")
+				return
+			case t := <-ticker.C:
+				if isDebugLogLevelEnabled() {
+					Log("agent").Debugf("ping at %v", t)
+				}
+				break wait
+			case <-time.After(pingCheckInterval):
+				if answered && stream.broken() {
+					break wait
+				}
 			}
 		}
 	}
+}
+
+// pingAnswered pings on stream and reports whether the collector answered. A
+// stream that broke while idle fails the send with io.EOF, which is not logged.
+func pingAnswered(stream *pingStream) bool {
+	err := stream.sendPing()
+	if err != nil && !errors.Is(err, io.EOF) {
+		Log("agent").Errorf("send ping - %v", err)
+	}
+	return err == nil
 }
 
 func (agent *agent) sendSpanBatchWorker() {

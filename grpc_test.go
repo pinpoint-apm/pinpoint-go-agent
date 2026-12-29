@@ -2352,6 +2352,7 @@ func Test_streams_nilStreamReportsUnavailable(t *testing.T) {
 
 	_, err := (&cmdStream{}).recvCommandRequest()
 	assert.Equal(t, codes.Unavailable, status.Code(err))
+	assert.False(t, (&pingStream{}).broken(), "a stream that was never opened did not break")
 
 	assert.NotPanics(t, func() {
 		(&pingStream{}).close()

@@ -1342,8 +1342,15 @@ func (h *streamHandle[S]) close(op func(S) error, which string) {
 	Log("grpc").Infof("close %s stream", which)
 }
 
+// pingStream is one ping session. A stream that breaks while idle shows only in
+// Recv, so receive waits there for as long as the stream is open.
 type pingStream struct {
 	streamHandle[pb.Agent_PingSessionClient]
+	// pongs signals each answer of the collector and is closed when receive ends.
+	pongs chan struct{}
+	// recvErr is what ended the stream, set before pongs is closed. It stays
+	// nil if receive panicked.
+	recvErr error
 }
 
 func (agentGrpc *agentGrpc) newPingStream() *pingStream {
@@ -1355,11 +1362,45 @@ func (agentGrpc *agentGrpc) newPingStream() *pingStream {
 		logStreamOpenFailure(agentGrpc.agent, &pingStreamOpenLog, "ping", err)
 		return nil
 	}
-	return &pingStream{newStreamHandle(stream, cancel, newStreamAge(agentGrpc.agent))}
+	s := &pingStream{
+		streamHandle: newStreamHandle(stream, cancel, newStreamAge(agentGrpc.agent)),
+		pongs:        make(chan struct{}, 1),
+	}
+	go recoverPanic("ping receive", func() { s.receive(stream) })
+	return s
 }
 
 func (agentGrpc *agentGrpc) newPingStreamWithRetry() *pingStream {
 	return newStreamWithRetry(agentGrpc.agent, agentGrpc.agentConn, agentGrpc.newPingStream, "ping")
+}
+
+// receive runs until the stream ends, which close makes it do. No other
+// goroutine may call Recv on the stream. The stream is an argument because close
+// clears the handle's.
+func (s *pingStream) receive(stream pb.Agent_PingSessionClient) {
+	defer close(s.pongs)
+	for {
+		if _, err := stream.Recv(); err != nil {
+			s.recvErr = err
+			return
+		}
+		select {
+		case s.pongs <- struct{}{}:
+		default: // no ping is waiting for this one
+		}
+	}
+}
+
+// broken reports whether the collector or the connection ended the stream. A
+// receive that panicked does not count: the stream itself is still open, and
+// the next ping fails on it.
+func (s *pingStream) broken() bool {
+	select {
+	case _, ok := <-s.pongs:
+		return !ok && s.recvErr != nil
+	default:
+		return false
+	}
 }
 
 var ping = pb.PPing{}
@@ -1368,7 +1409,14 @@ func (s *pingStream) sendPing() error {
 	if err := s.send(func(c pb.Agent_PingSessionClient) error { return c.Send(&ping) }, "ping stream.Send()"); err != nil {
 		return err
 	}
-	return s.send(func(c pb.Agent_PingSessionClient) error { _, err := c.Recv(); return err }, "ping stream.Recv()")
+	// send bounds this wait too: its timeout cancels the stream, which ends
+	// receive and so closes pongs.
+	return s.send(func(pb.Agent_PingSessionClient) error {
+		if _, ok := <-s.pongs; ok {
+			return nil
+		}
+		return cmp.Or(s.recvErr, status.Error(codes.Internal, "ping stream.Recv() panicked"))
+	}, "ping stream.Recv()")
 }
 
 func (s *pingStream) close() {
