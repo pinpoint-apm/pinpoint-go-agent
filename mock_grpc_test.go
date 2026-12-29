@@ -122,8 +122,20 @@ func committable[M interface {
 	return m
 }
 
+// newMockPingSession makes a ping stream mock that answers the given number of
+// pings. Recv then blocks until done is closed, as it does on an idle stream: one
+// that kept returning would spin the stream's receive goroutine.
+func newMockPingSession(done <-chan struct{}, answers int) *grpcmock.MockAgent_PingSessionClient {
+	stream := committable(grpcmock.NewMockAgent_PingSessionClient())
+	if answers > 0 {
+		stream.OnRecv().Return(&pb.PPing{}, nil).Times(answers)
+	}
+	stream.OnRecv().Run(func(mock.Arguments) { <-done }).Return((*pb.PPing)(nil), context.Canceled)
+	return stream
+}
+
 func (agentGrpcClient *mockAgentGrpcClient) PingSession(ctx context.Context, _ ...grpc.CallOption) (pb.Agent_PingSessionClient, error) {
-	return committable(grpcmock.NewMockAgent_PingSessionClient()), nil
+	return newMockPingSession(ctx.Done(), 0), nil
 }
 
 // metaClientFunc adapts one func to pb.MetadataClient, so a test scripts the

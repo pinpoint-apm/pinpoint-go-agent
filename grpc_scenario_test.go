@@ -4,16 +4,21 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/pinpoint-apm/pinpoint-go-agent/v2/internal/protobuf"
 	grpcmock "github.com/pinpoint-apm/pinpoint-go-agent/v2/internal/protobuf/mock"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
@@ -32,38 +37,220 @@ func (c *counter) get() int32           { return c.n.Load() }
 
 // The ping worker is the agent's liveness signal: a stream the collector broke
 // must be closed and replaced, and the worker must go on using the replacement.
-// It does not re-ping immediately -- the next ping rides the normal 60s tick --
-// so what recovery looks like here is the swap itself.
+// It pings the replacement at once, not at the next 60s tick: the collector
+// reports the agent as connected only from a session's first ping.
 func Test_sendPingWorker_replacesStreamTheCollectorBroke(t *testing.T) {
 	agent := newTestAgent(defaultConfig())
 
-	broken := committable(grpcmock.NewMockAgent_PingSessionClient())
+	broken := newMockPingSession(t.Context().Done(), 0)
 	broken.OnSend(mock.Anything).Return(collectorDown())
 	broken.On("CloseSend").Return(nil)
 
-	healthy := committable(grpcmock.NewMockAgent_PingSessionClient())
-	healthy.OnSend(mock.Anything).Return(nil)
-	healthy.OnRecv().Return(&pb.PPing{}, nil)
+	var pinged counter
+	healthy := newMockPingSession(t.Context().Done(), 1)
+	healthy.OnSend(mock.Anything).Run(pinged.count).Return(nil)
 	healthy.On("CloseSend").Return(nil)
 
-	var opened counter
 	client := grpcmock.NewMockAgentClient()
-	client.OnPingSession(mock.Anything).Run(opened.count).Return(broken, nil).Once()
-	client.OnPingSession(mock.Anything).Run(opened.count).Return(healthy, nil)
+	client.OnPingSession(mock.Anything).Return(broken, nil).Once()
+	client.OnPingSession(mock.Anything).Return(healthy, nil)
 	agent.agentGrpc = &agentGrpc{agentClient: client, agent: agent}
 
 	agent.workerWg.Add(1)
 	go agent.superviseWorker("ping", agent.sendPingWorker)
-	require.Eventually(t, func() bool { return opened.get() == 2 }, 2*time.Second, 2*time.Millisecond, "the broken ping stream to be replaced")
+	require.Eventually(t, func() bool { return pinged.get() == 1 }, 2*time.Second, 2*time.Millisecond, "the stream that replaced the broken one to be pinged at once")
 
 	agent.signalShutdown()
 	agent.workerWg.Wait()
 
+	client.AssertNumberOfCalls(t, "PingSession", 2)
 	broken.AssertNumberOfCalls(t, "Send", 1)
 	broken.AssertNumberOfCalls(t, "CloseSend", 1)
 	// Shutdown closes whichever stream the worker is holding, so this is what
 	// proves it adopted the replacement rather than keeping the dead one.
+	healthy.AssertNumberOfCalls(t, "Send", 1)
 	healthy.AssertNumberOfCalls(t, "CloseSend", 1)
+}
+
+// pingCollector is the collector's side of the ping sessions. It logs when each
+// one is opened and pinged, as the time since the collector started.
+type pingCollector struct {
+	pb.AgentClient // never called; the ping worker only opens ping sessions
+	start          time.Time
+	onPing         func(*pingSession) // what the collector does with a ping
+
+	mu       sync.Mutex
+	sessions int
+	events   []string
+}
+
+func (c *pingCollector) PingSession(ctx context.Context, _ ...grpc.CallOption) (pb.Agent_PingSessionClient, error) {
+	c.mu.Lock()
+	c.sessions++
+	s := &pingSession{collector: c, id: c.sessions, answers: make(chan func(), 2)}
+	c.mu.Unlock()
+	s.ctx, s.end = context.WithCancelCause(ctx)
+	c.log("open", s)
+	return s, nil
+}
+
+func (c *pingCollector) log(event string, s *pingSession) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, fmt.Sprintf("%v %s %d", time.Since(c.start), event, s.id))
+}
+
+func (c *pingCollector) logged() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.events...)
+}
+
+// pingSession ends as a grpc-go stream does, whether end or the agent's cancel
+// ended it: Send fails with io.EOF, and only Recv says why.
+type pingSession struct {
+	grpc.ClientStream // never called; the agent only uses the methods below
+	collector         *pingCollector
+	id                int
+	ctx               context.Context
+	end               context.CancelCauseFunc
+	answers           chan func() // each runs in Recv, which then returns a pong
+}
+
+func (s *pingSession) Context() context.Context { return s.ctx }
+func (s *pingSession) CloseSend() error         { return nil }
+
+func (s *pingSession) Send(*pb.PPing) error {
+	if s.ctx.Err() != nil {
+		return io.EOF
+	}
+	s.collector.log("ping", s)
+	s.collector.onPing(s)
+	return nil
+}
+
+func (s *pingSession) Recv() (*pb.PPing, error) {
+	select {
+	case answer := <-s.answers:
+		answer()
+		return &pb.PPing{}, nil
+	case <-s.ctx.Done():
+		return nil, context.Cause(s.ctx)
+	}
+}
+
+// startPingWorker runs the ping worker against a collector that does onPing with
+// every ping. For a synctest bubble, whose clock makes the 60s tick exact and
+// free, and which fails a test that leaves a receive goroutine behind.
+func startPingWorker(onPing func(*pingSession)) (*agent, *pingCollector) {
+	agent := newTestAgent(defaultConfig())
+	collector := &pingCollector{start: time.Now(), onPing: onPing}
+	agent.agentGrpc = &agentGrpc{agentClient: collector, agent: agent}
+	agent.workerWg.Add(1)
+	go agent.superviseWorker("ping", agent.sendPingWorker)
+	return agent, collector
+}
+
+// The collector shows the agent as shut down from the moment a session ends to
+// the first ping of the next one. So a session that breaks between two pings is
+// replaced at the next 5s check, and a replacement is pinged as it opens. Only
+// an answer earns that: a collector that fails or ignores the pings gets one new
+// session per 60s tick, plus the one that replaces the first.
+func Test_sendPingWorker_sessionTimeline(t *testing.T) {
+	pong := func() {}
+	for _, tc := range []struct {
+		name   string
+		onPing func(*pingSession)
+		want   []string
+		errors int // "send ping" lines: one per failed ping, none for an idle break
+	}{
+		{
+			name: "an answered session breaks, its replacement's ping fails",
+			onPing: func(s *pingSession) {
+				switch s.id {
+				case 1:
+					s.answers <- pong
+					time.AfterFunc(12*time.Second, func() { s.end(collectorDown()) })
+				case 2:
+					s.end(collectorDown())
+				default:
+					s.answers <- pong
+				}
+			},
+			want: []string{
+				"0s open 1", "0s ping 1",
+				"15s open 2", "15s ping 2",
+				"1m0s open 3", "1m0s ping 3",
+				"2m0s ping 3",
+			},
+			errors: 1,
+		},
+		{
+			name:   "every ping fails",
+			onPing: func(s *pingSession) { s.end(collectorDown()) },
+			want: []string{
+				"0s open 1", "0s ping 1", "0s open 2", "0s ping 2",
+				"1m0s open 3", "1m0s ping 3",
+				"2m0s open 4", "2m0s ping 4",
+			},
+			errors: 4,
+		},
+		{
+			name:   "no ping is answered",
+			onPing: func(*pingSession) {},
+			want: []string{
+				"0s open 1", "0s ping 1", "5s open 2", "5s ping 2",
+				"1m0s open 3", "1m0s ping 3",
+				"2m0s open 4", "2m0s ping 4",
+			},
+			errors: 4,
+		},
+		{
+			// The session is still open, so there is nothing to replace before
+			// the tick, whose ping then has nobody left to receive its answer.
+			name: "receive panics on an answered session",
+			onPing: func(s *pingSession) {
+				s.answers <- pong
+				if s.id == 1 {
+					s.answers <- func() { time.Sleep(12 * time.Second); panic("ping receive exploded") }
+				}
+			},
+			want: []string{
+				"0s open 1", "0s ping 1",
+				"1m0s ping 1", "1m0s open 2", "1m0s ping 2",
+				"2m0s ping 2",
+			},
+			errors: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var log bytes.Buffer
+				defer captureLogAt(&log, logrus.ErrorLevel)()
+
+				agent, collector := startPingWorker(tc.onPing)
+				time.Sleep(130 * time.Second)
+				synctest.Wait()
+				assert.Equal(t, tc.want, collector.logged())
+
+				agent.signalShutdown()
+				agent.workerWg.Wait()
+				assert.Equal(t, tc.errors, strings.Count(log.String(), "send ping"), log.String())
+			})
+		})
+	}
+}
+
+// A shutdown that begins while a ping waits for its answer waits out that one
+// alone: the session opened in its place is not pinged.
+func Test_sendPingWorker_shutdownWaitsForOnePingOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent, collector := startPingWorker(func(*pingSession) {})
+		time.Sleep(2 * time.Second)
+		agent.signalShutdown()
+		agent.workerWg.Wait()
+		assert.Equal(t, sendStreamTimeOut, time.Since(collector.start))
+	})
 }
 
 // A collector outage must not wedge the batch sender: the failed batches give
@@ -187,7 +374,7 @@ func Test_workers_closeTheirStreamOnThePanicPath(t *testing.T) {
 	t.Run("ping", func(t *testing.T) {
 		agent := newTestAgent(defaultConfig())
 
-		stream := committable(grpcmock.NewMockAgent_PingSessionClient())
+		stream := newMockPingSession(t.Context().Done(), 0)
 		stream.OnSend(mock.Anything).Run(func(mock.Arguments) { panic("ping send exploded") }).Return(nil)
 		stream.On("CloseSend").Return(nil)
 

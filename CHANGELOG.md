@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A broken ping session is noticed within 5 seconds, and the one that
+  replaces it is pinged at once.** The agent noticed a ping session that broke
+  between two pings only at the next ping, up to 60 seconds later, and then
+  waited out another 60 seconds before pinging the session it had reopened. The
+  collector records an agent as connected only at a session's first ping, so the
+  Pinpoint UI could show a running agent as shut down for up to two minutes
+  after a collector restart or after the collector closed a connection by age,
+  and for up to one after a ping it did not answer. Spans were not affected. A
+  collector that fails the replacement's ping too, or does not answer it, is
+  still retried once per 60 seconds, not every 5.
+
 ## v2.0.0 (2026-11-11)
 
 Every module moves to a `/v2` module path, so an application moves to v2 on

@@ -138,8 +138,11 @@ func TestReconnectsPingStreamAfterResponseError(t *testing.T) {
 		mc.FailNext(RpcPingSession, codes.Unavailable, "first ping stream disconnected", 1)
 	})
 
+	// The second ping is the reopened session's. It must not wait for the next
+	// ping tick (60s, well past this timeout): the collector reports the agent as
+	// connected only from a session's first ping.
 	mc.WaitFor(t, func(s Snapshot) bool {
-		return len(s.PingStreams) >= 2 && len(s.Pings) > 0 &&
+		return len(s.PingStreams) >= 2 && len(s.Pings) >= 2 &&
 			hasResultSuccess(s, RpcPingSession, codes.Unavailable, false)
 	}, waitTimeout)
 
@@ -152,6 +155,7 @@ func TestReconnectsPingStreamAfterResponseError(t *testing.T) {
 	second, err := strconv.ParseInt(s.PingStreams[1].Get("socketid"), 10, 64)
 	require.NoError(t, err)
 	assert.Equal(t, first+1, second)
+	assert.Equal(t, s.PingStreams[1].Get("socketid"), s.Pings[1].Metadata.Get("socketid"))
 	assert.True(t, agent.Enable())
 }
 

@@ -197,9 +197,9 @@ func TestReconnectsAfterEndpointAndCommandStreamFailures(t *testing.T) {
 	mc, agent := startStack(t)
 
 	mc.WaitFor(t, func(s Snapshot) bool {
-		return len(s.PingStreams) > 0 && len(s.CommandStreams) > 0
+		return len(s.Pings) > 0 && len(s.CommandStreams) > 0
 	}, waitTimeout)
-	before := len(mc.Snapshot().CommandStreams)
+	before := mc.Snapshot()
 
 	// Closing the listening socket drops every live Agent/Metadata/Command
 	// connection; the same port then comes back.
@@ -207,8 +207,11 @@ func TestReconnectsAfterEndpointAndCommandStreamFailures(t *testing.T) {
 	mc.FailNext(RpcHandleCommandV2, codes.Unavailable, "command stream rejected after reconnect")
 	require.NoError(t, mc.StartEndpoint(EndpointAgent))
 
+	// The ping stream was idle when its connection closed. Its replacement must
+	// ping within this timeout, not at the next ping tick (60s).
 	mc.WaitFor(t, func(s Snapshot) bool {
-		return len(s.CommandStreams) >= before+2 &&
+		return len(s.Pings) > len(before.Pings) &&
+			len(s.CommandStreams) >= len(before.CommandStreams)+2 &&
 			hasResultSuccess(s, RpcHandleCommandV2, codes.Unavailable, false)
 	}, longTimeout)
 
