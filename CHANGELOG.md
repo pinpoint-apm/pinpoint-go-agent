@@ -114,8 +114,9 @@ purpose: `go get -u` keeps it on v1. What to change, in order, is in
   mapstructure, afero, ...) leave the module graph of every application
   importing the agent.
 - **Four plugins for dead upstreams are gone: `plugin/sarama`, `plugin/goredis`,
-  `plugin/goredisv7` and `plugin/mssql`.** Shopify/sarama is archived and IBM/sarama is the same
-  module renamed, so `plugin/sarama-IBM` (`ppsaramaibm`) is the sarama plugin:
+  `plugin/goredisv7` and `plugin/mssql`.** Shopify/sarama was transferred to
+  IBM/sarama and continues under that module path, so `plugin/sarama-IBM`
+  (`ppsaramaibm`) is the sarama plugin:
   the two were one file under two import paths. go-redis v6 (the
   pre-modules `github.com/go-redis/redis`, last released in 2020) and v7 are
   end-of-life; `plugin/goredisv8` and `plugin/goredisv9` serve the maintained
