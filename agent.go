@@ -60,7 +60,8 @@ type agent struct {
 	clusterNamespace string
 	objName          *objectName
 
-	startTime int64
+	startTime      int64
+	traceIdVersion int // CfgTraceIdVersion
 	// sequence is atomic.Int64 rather than an int64 under atomic.AddInt64: the
 	// typed value guarantees the 64-bit alignment the 386 and arm builds need,
 	// which a plain field only had by the luck of its position in the struct.
@@ -337,6 +338,7 @@ func newAgentStruct(config *Config) *agent {
 		clusterNamespace: resolveClusterNamespace(config),
 		objName:          config.objName,
 		startTime:        time.Now().UnixMilli(),
+		traceIdVersion:   config.Int(CfgTraceIdVersion),
 		spanQueue:        newSpanQueue(config.Int(CfgSpanQueueSize)),
 		metaChan:         make(chan any, config.Int(CfgCollectorGrpcSenderQueueSize)),
 		urlStatChan:      make(chan *urlStat, config.Int(CfgHttpUrlStatQueueSize)),
@@ -893,6 +895,9 @@ func (agent *agent) newSpanTracerWithReader(operation string, rpcName string, re
 }
 
 func (agent *agent) generateTransactionId() TransactionId {
+	if agent.traceIdVersion == traceIdV2 {
+		return newTransactionIdV2(time.Now().UnixMilli())
+	}
 	// Use the value returned by Add: reading agent.sequence separately races
 	// with concurrent increments and could hand two transactions the same
 	// sequence (or a torn read on 32-bit).

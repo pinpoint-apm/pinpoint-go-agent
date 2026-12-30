@@ -397,6 +397,48 @@ func Test_TransactionId_V2PassesThrough(t *testing.T) {
 	assert.Equal(t, 1, exceptions, "exception metadata sent")
 }
 
+// With TraceId.Version 2 a new transaction gets a 16-byte id, a continued one
+// keeps the id it came with, and an agent that creates V1 ids continues it.
+func Test_TraceIdVersion(t *testing.T) {
+	// newAgentStruct rather than newTestAgent: it reads the option.
+	newAgent := func(opts ...ConfigOption) *agent {
+		config, err := NewConfig(append(opts, WithAppName("testApp"), WithUidVersion("v3"))...)
+		require.NoError(t, err)
+		config.objName, err = resolveObjectName(config)
+		require.NoError(t, err)
+		agent := newAgentStruct(config)
+		agent.enable.Store(true)
+		return agent
+	}
+	v1, v2 := newAgent(), newAgent(WithTraceIdVersion(2))
+	call := func(agent *agent, headers map[string]string) (Tracer, map[string]string) {
+		tracer := agent.NewSpanTracerWithReader("op", "/rpc", &DistributedTracingContextMap{headers})
+		tracer.NewSpanEvent("call")
+		out := make(map[string]string)
+		tracer.Inject(&DistributedTracingContextMap{out})
+		return tracer, out
+	}
+
+	started, sent := call(v2, map[string]string{})
+	id := started.TransactionId()
+	assert.Len(t, id.AgentId, 22)
+	assert.Equal(t, int64(2), id.StartTime)
+	assert.Zero(t, id.Sequence)
+	assert.Equal(t, id.String(), sent[HeaderTraceId])
+
+	continued, sent := call(v1, sent)
+	assert.Equal(t, id, continued.TransactionId(), "a V2 id at a V1 agent")
+	assert.Equal(t, id.String(), sent[HeaderTraceId])
+
+	other, _ := call(v2, map[string]string{})
+	assert.NotEqual(t, id, other.TransactionId(), "each transaction has its own id")
+
+	started, sent = call(v1, map[string]string{})
+	assert.Equal(t, TransactionId{v1.agentID, v1.startTime, 1}, started.TransactionId())
+	continued, _ = call(v2, sent)
+	assert.Equal(t, started.TransactionId(), continued.TransactionId(), "a V1 id at a V2 agent")
+}
+
 // stubSpanIdGenerator hands out ids in order and restores the real generator
 // when the test ends.
 func stubSpanIdGenerator(t *testing.T, ids ...int64) {

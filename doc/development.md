@@ -288,6 +288,7 @@ the key it came from.
 | Go option | Java agent key |
 |---|---|
 | `Uid.Version` | `pinpoint.modules.uid.version` |
+| `TraceId.Version` | `profiler.traceid.version`; a received id of a version it does not know, or a malformed version 2 one, is passed on here, while Java refuses to parse it |
 | `Collector.Grpc.ConnectionMaxAge` | `profiler.transport.grpc.loadbalancer.renew.period.millis` |
 | `Collector.Grpc.StreamMaxAge` | `profiler.transport.grpc.span.sender.rpc.age.max.millis` — the +/-10% randomization comes from there too |
 | `Collector.Grpc.IdleTimeout` | `ClientOption.idleTimeoutMillis`, set to 30 days and so in effect disabled; the C++ key is `Collector.Grpc.IdleTimeoutMs` |

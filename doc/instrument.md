@@ -649,7 +649,8 @@ span, as long as the request has not ended
 
 ### 16-byte transaction ids (V2)
 
-This agent creates `agentId^agentStartTime^sequence` ids. A request can also
+This agent creates `agentId^agentStartTime^sequence` ids, or 16-byte ones with
+[`TraceId.Version`](config.md#traceidversion) 2. Either way, a request can
 arrive with a 16-byte transaction id that another Pinpoint agent created, and
 the agent continues it and passes it on as it came. It has the same three
 fields, with other contents:

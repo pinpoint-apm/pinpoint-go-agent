@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **The agent can create 16-byte transaction ids (V2).** `TraceId.Version: 2`,
+  the Java agent's `profiler.traceid.version=2`, makes it start transactions
+  with `<22 base64url characters>^2^0` in place of
+  `agentId^agentStartTime^sequence`. The default is 1. Set 2 only when the
+  collector and web support it (pinpoint-apm/pinpoint#14955, planned for
+  Pinpoint 4.1.0). An id a caller sent is continued as it came, whatever the
+  option is.
+
 ### Fixed
 
 - **A broken ping session is noticed within 5 seconds, and the one that

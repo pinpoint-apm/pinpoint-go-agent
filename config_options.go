@@ -18,6 +18,12 @@ func WithAgentName(name string) ConfigOption { return withValue(CfgAgentName, na
 // The default is v4, and unknown values fall back to v4.
 func WithUidVersion(version string) ConfigOption { return withValue(CfgUIDVersion, version) }
 
+// WithTraceIdVersion sets the version of the transaction ids the agent creates,
+// Java's profiler.traceid.version: 1 (the default), agentId^agentStartTime^sequence,
+// or 2, a 16-byte id. An id a caller sent is continued whatever its version. Set 2
+// only when the collector and the web support it.
+func WithTraceIdVersion(version int) ConfigOption { return withValue(CfgTraceIdVersion, version) }
+
 // WithServiceName sets the service name (required for v4).
 func WithServiceName(name string) ConfigOption { return withValue(CfgServiceName, name) }
 

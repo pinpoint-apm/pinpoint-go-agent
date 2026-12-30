@@ -1,6 +1,8 @@
 package pinpoint
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"testing"
 
 	"github.com/google/uuid"
@@ -26,6 +28,30 @@ func TestEncodeUID_GoldenVectors(t *testing.T) {
 		assert.Equal(t, v.base64, got, "encode %s", v.uuid)
 		assert.Len(t, got, uidBase64Len, "length of %s", v.uuid)
 	}
+}
+
+// The layout of Java's TimeRandomTraceIdFactory: 48 bits of epoch millis, then
+// 80 bits that are random, every one of them.
+func TestNewTransactionIdV2(t *testing.T) {
+	const epochMillis = 1795660641403
+	var highOr, lowOr uint64
+	highAnd, lowAnd := ^uint64(0), ^uint64(0)
+	for range 1000 {
+		tid := newTransactionIdV2(epochMillis)
+		id, err := base64.RawURLEncoding.Strict().DecodeString(tid.AgentId)
+		if !assert.NoError(t, err) || !assert.Len(t, id, 16) {
+			return
+		}
+		assert.Equal(t, tid.AgentId+"^2^0", tid.String())
+		high, low := binary.BigEndian.Uint64(id), binary.BigEndian.Uint64(id[8:])
+		assert.Equal(t, uint64(epochMillis), high>>16)
+		highOr, highAnd = highOr|high, highAnd&high
+		lowOr, lowAnd = lowOr|low, lowAnd&low
+	}
+	assert.Equal(t, uint64(0xffff), highOr&0xffff)
+	assert.Zero(t, highAnd&0xffff)
+	assert.Equal(t, ^uint64(0), lowOr)
+	assert.Zero(t, lowAnd)
 }
 
 // uidBase64Len is the fixed length of a base64-encoded UUID: 16 bytes encoded

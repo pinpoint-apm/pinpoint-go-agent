@@ -120,6 +120,7 @@ const (
 	CfgErrorNewThroughput         = "Error.NewThroughput"
 	CfgErrorMaxChainDepth         = "Error.MaxChainDepth"
 	CfgUIDVersion                 = "Uid.Version"
+	CfgTraceIdVersion             = "TraceId.Version"
 	CfgServiceName                = "ServiceName"
 	CfgClusterNamespace           = "ClusterNamespace"
 	CfgApiKey                     = "ApiKey"
@@ -323,6 +324,7 @@ func initConfig() {
 	AddConfig(CfgErrorNewThroughput, CfgInt, defaultErrorNewThroughput, true)
 	AddConfig(CfgErrorMaxChainDepth, CfgInt, defaultErrorMaxChainDepth, true)
 	AddConfig(CfgUIDVersion, CfgString, "v4", false)
+	AddConfig(CfgTraceIdVersion, CfgInt, 1, false)
 	AddConfig(CfgServiceName, CfgString, "", false)
 	AddConfig(CfgClusterNamespace, CfgString, "", false)
 	AddConfig(CfgApiKey, CfgString, "", false)
@@ -1398,6 +1400,7 @@ func (config *Config) publishFrom(prev *configSnapshot) {
 	// stat collector. An out-of-range value falls back to the default, the same
 	// rule the dynamic keys above follow.
 	config.defaultIfOutOfRange(CfgSpanQueueSize, 1, maxQueueSize)
+	config.defaultIfOutOfRange(CfgTraceIdVersion, 1, traceIdV2)
 	config.defaultIfOutOfRange(CfgHttpUrlStatQueueSize, 1, maxQueueSize)
 	// Non-dynamic: the SQL caches are built once in NewAgent, and resizing
 	// them mid-run would orphan ids that in-flight spans already reference.

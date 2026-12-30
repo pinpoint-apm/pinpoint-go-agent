@@ -370,9 +370,10 @@ const (
 // TransactionId represents that different RPCs are associated with each other as a single transaction.
 //
 // An id this agent creates is made of its agent id, its start time in epoch
-// milliseconds and a sequence. A caller may send a 16-byte id (V2) in the same
-// three fields instead: AgentId is then the 16 bytes in base64url, StartTime
-// the version, 2, and Sequence 0. A StartTime of 1 to 255 is always a version.
+// milliseconds and a sequence. With TraceId.Version 2, or from a caller, it is
+// a 16-byte id (V2) in the same three fields instead: AgentId is then the 16
+// bytes in base64url, StartTime the version, 2, and Sequence 0. A StartTime of
+// 1 to 255 is always a version.
 type TransactionId struct {
 	AgentId   string
 	StartTime int64

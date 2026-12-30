@@ -316,6 +316,25 @@ AgentName is not required, so an invalid one warns and falls back to `<hostname>
 The `socketid` header is not listed above because it is not part of the identity headers;
 it is added by the ping stream for every version.
 
+### TraceId.Version
+TraceId.Version option sets the version of the transaction ids this agent creates, as Java's
+`profiler.traceid.version` does.
+
+* `1`: `agentId^agentStartTime^sequence`
+* `2`: a [16-byte id](instrument.md#16-byte-transaction-ids-v2), 48 bits of epoch milliseconds and 80 random bits,
+  written as `<22 base64url characters>^2^0`
+
+**Set 2 only when the collector and web support it**
+([pinpoint-apm/pinpoint#14955](https://github.com/pinpoint-apm/pinpoint/issues/14955), planned for Pinpoint 4.1.0),
+and do not go back to an earlier version of them afterwards.
+The other agents need no change: one that creates version 1 ids continues a version 2 id as it came, and this agent
+continues both versions whatever this option is.
+Any other value falls back to 1 with a warning.
+
+* PINPOINT_GO_TRACEID_VERSION
+* type: int
+* default: 1
+
 ### ServiceName
 ServiceName option sets the service name reported to Pinpoint collector.
 It is required with Uid.Version v4, the default, and its length must be between 3 and 254 bytes.

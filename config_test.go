@@ -780,6 +780,9 @@ func TestNewConfig_OutOfRangeQueueSizeAndStatOptions(t *testing.T) {
 		{CfgCollectorGrpcFlowControlWindow, 0, grpcFlowControlWindow},
 		{CfgCollectorGrpcWriteBufferSize, -1, grpcWriteBufferSize},
 		{CfgCollectorGrpcMaxHeaderListSize, 0, grpcMaxHeaderListSize},
+		// A version this agent cannot create.
+		{CfgTraceIdVersion, 0, 1},
+		{CfgTraceIdVersion, 3, 1},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%s=%d", tt.name, tt.value), func(t *testing.T) {
