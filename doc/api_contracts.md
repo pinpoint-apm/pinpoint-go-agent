@@ -474,6 +474,11 @@ contradict this agent's:
 Anything else starts a **new transaction**: a fresh transaction id, a fresh span
 id, `parentSpanId = -1`, and none of the other inbound `Pinpoint-` headers read.
 
+A [16-byte transaction id](instrument.md#16-byte-transaction-ids-v2)
+(`<22 base64url characters>^2^0`) has the same three fields, so it parses and
+is continued unchanged. The version in its second field is not checked: an id
+of a later version is passed on too, instead of breaking the trace here.
+
 The headers are read in this order:
 
 1. `Pinpoint-Sampled: s0` -> tracing disabled for this request, before anything

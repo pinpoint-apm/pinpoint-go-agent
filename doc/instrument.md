@@ -623,7 +623,8 @@ useful constants:
 `LogTransactionIdKey` (`PtxId`) and `LogSpanIdKey` (`PspanId`) are the field
 names for a span's ids in your application logs; Pinpoint Web's log link, once
 configured, opens your log page with these two values. `PtxId` is
-`tracer.TransactionId().String()` (`agentId^agentStartTime^sequence`) and
+`tracer.TransactionId().String()` (`agentId^agentStartTime^sequence`, or a
+[16-byte id](#16-byte-transaction-ids-v2)) and
 `PspanId` is `tracer.SpanId()`. The
 [slog, logrus and zap plugins](plugin_guide.md#logging-integration) set them
 for you. With any other logging library, add them yourself, for a sampled
@@ -645,6 +646,32 @@ or a string; a tool that keeps numbers as doubles rounds it. A goroutine
 tracer carries its request's ids, and its `SetLogging()` marks the request's
 span, as long as the request has not ended
 ([contract 1](api_contracts.md#1-a-tracer-tracks-one-goroutine)).
+
+### 16-byte transaction ids (V2)
+
+This agent creates `agentId^agentStartTime^sequence` ids. A request can also
+arrive with a 16-byte transaction id that another Pinpoint agent created, and
+the agent continues it and passes it on as it came. It has the same three
+fields, with other contents:
+
+```
+AAECAwQFBgcICQoLDA0ODw^2^0
+```
+
+| Field of `TransactionId` | V1 | V2 |
+|---|---|---|
+| `AgentId` | id of the agent that started the transaction | the 16 bytes in base64url, 22 characters |
+| `StartTime` | start time of that agent, in epoch milliseconds | the version, `2` (1 to 255 are reserved for versions) |
+| `Sequence` | sequence number | `0` |
+
+- Do not read the agent or its start time out of a transaction id, nor split
+  the logged id by `^` for them, without checking `StartTime` first.
+- Pinpoint Web shows a V2 id as 32 hex characters
+  (`000102030405060708090a0b0c0d0e0f` for the one above), while `PtxId` in
+  your log keeps the form above. Pinpoint Web finds the transaction by either.
+- The collector and web need V2 support, which is planned for Pinpoint 4.1.0
+  ([pinpoint-apm/pinpoint#14955](https://github.com/pinpoint-apm/pinpoint/issues/14955)).
+  An older collector stores the spans as those of a V1 id.
 
 ## Testing instrumented code
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/pinpoint-apm/pinpoint-go-agent/v2/internal/protobuf"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -301,6 +302,10 @@ func Test_splitTransactionId(t *testing.T) {
 		{"bad\x00agent^1^2", false, "", 0, 0},                                // NUL
 		{"agent/../x^1^2", false, "", 0, 0},                                  // '/'
 		{"에이전트^1^2", false, "", 0, 0},                                        // non-ASCII
+		// A 16-byte id (V2): the start time field holds the version. One this
+		// agent does not know is another agent's to read, so it is kept too.
+		{"-_ECAwQFBgcICQoLDA0ODw^2^0", true, "-_ECAwQFBgcICQoLDA0ODw", 2, 0},
+		{"-_ECAwQFBgcICQoLDA0ODw^3^0", true, "-_ECAwQFBgcICQoLDA0ODw", 3, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tid, func(t *testing.T) {
@@ -326,6 +331,70 @@ func Test_TransactionId_String(t *testing.T) {
 		want := fmt.Sprintf("%s^%d^%d", tid.AgentId, tid.StartTime, tid.Sequence)
 		assert.Equal(t, want, tid.String())
 	}
+}
+
+// A 16-byte transaction id (V2) from a caller travels in the three fields of a
+// V1 id, and the collector drops a span whose V2 id is not exactly the one that
+// was created: every way out of the agent must carry it as it came in.
+func Test_TransactionId_V2PassesThrough(t *testing.T) {
+	const encoded = "-_ECAwQFBgcICQoLDA0ODw" // base64url, with both of its non-alphanumeric characters
+	const tid = encoded + "^2^0"
+
+	config := defaultConfig()
+	config.Set(CfgErrorTraceCallStack, true)
+	agent := newTestAgent(config)
+	tracer := agent.NewSpanTracerWithReader("op", "/rpc", &DistributedTracingContextMap{map[string]string{
+		HeaderTraceId:      tid,
+		HeaderSpanId:       "67890",
+		HeaderParentSpanId: "123",
+	}})
+	assert.Equal(t, tid, tracer.TransactionId().String(), "the id the log plugins write")
+	assert.Equal(t, int64(67890), tracer.SpanId(), "the trace is continued")
+
+	tracer.NewSpanEvent("call")
+	out := make(map[string]string)
+	tracer.Inject(&DistributedTracingContextMap{out})
+	assert.Equal(t, tid, out[HeaderTraceId], "outbound header")
+	tracer.SpanEvent().SetError(errors.New("boom"))
+
+	async := tracer.NewGoroutineTracer()
+	async.NewSpanEvent("async")
+	async.EndSpanEvent()
+	async.EndSpan() // sent as a span chunk
+	tracer.EndSpanEvent()
+	tracer.EndSpan()
+
+	assertV2 := func(txId *pb.PTransactionId, what string) {
+		t.Helper()
+		assert.Equal(t, encoded, txId.GetAgentId(), what)
+		assert.Equal(t, int64(2), txId.GetAgentStartTime(), what)
+		assert.Equal(t, int64(0), txId.GetSequence(), what)
+	}
+
+	builder := acquireSpanMessageBuilder()
+	defer releaseSpanMessageBuilder(builder)
+	var spans, chunks int
+	for chunk, ok := agent.spanQueue.tryDequeue(); ok; chunk, ok = agent.spanQueue.tryDequeue() {
+		msg := builder.makePSpanMessage(chunk)
+		if c := msg.GetSpanChunk(); c != nil {
+			chunks++
+			assertV2(c.GetTransactionId(), "span chunk")
+		} else {
+			spans++
+			assertV2(msg.GetSpan().GetTransactionId(), "span")
+		}
+	}
+	assert.Equal(t, 1, spans, "spans sent")
+	assert.Equal(t, 1, chunks, "span chunks sent")
+
+	var exceptions int
+	for len(agent.metaChan) > 0 {
+		if md, ok := (<-agent.metaChan).(exceptionMeta); ok {
+			exceptions++
+			assertV2(makePExceptionMetaData(&md).GetTransactionId(), "exception metadata")
+		}
+	}
+	assert.Equal(t, 1, exceptions, "exception metadata sent")
 }
 
 // stubSpanIdGenerator hands out ids in order and restores the real generator
